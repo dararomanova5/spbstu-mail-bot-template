@@ -1,9 +1,8 @@
 name: Check SPbPU Mail
 
 on:
-  schedule:
-    # Проверка каждые 5 минут (на GitHub Actions возможна небольшая задержка расписания)
-    - cron: '*/5 * * * *'
+  # Автозапуск настраивается через внешний планировщик (например, cron-job.org),
+  # чтобы проверки шли по точному графику без задержек GitHub Actions schedule.
   workflow_dispatch:
     inputs:
       mode:
@@ -69,7 +68,7 @@ jobs:
           python bot.py "--${MODE}"
 
       - name: Save updated state.json to state branch
-        if: always() && (github.event_name == 'schedule' || inputs.mode == 'once')
+        if: always() && (inputs.mode == 'once' || inputs.mode == '')
         run: |
           if [ ! -f state.json ]; then
             echo "state.json не создан — сохранять нечего."
