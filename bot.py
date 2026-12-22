@@ -37,7 +37,9 @@ DEFAULT_IMAP_PORT = 993
 DEFAULT_IMAP_MAILBOX = "INBOX"
 DEFAULT_CHECK_INTERVAL_SEC = 300
 DEFAULT_STATE_FILE = "state.json"
-IMAP_TIMEOUT_SEC = 30
+IMAP_TIMEOUT_SEC = 60
+IMAP_MAX_ATTEMPTS = 2
+IMAP_RETRY_DELAY_SEC = 5
 TELEGRAM_TIMEOUT_SEC = 20
 MAX_TELEGRAM_TEXT_LEN = 4096
 MAX_FIELD_LEN = 1200
@@ -662,8 +664,8 @@ def verify_telegram_token(token: str) -> str:
     return "bot"
 
 
-def check_once(config: Config, *, dry_run: bool = False) -> int:
-    """Выполнить один цикл проверки почты. Возвращает число обработанных новых писем."""
+def _check_once_attempt(config: Config, *, dry_run: bool = False) -> int:
+    """Одна попытка цикла проверки почты."""
     state = load_state(config.state_file)
     is_first_run = state is None
     if state is None:
@@ -760,6 +762,34 @@ def check_once(config: Config, *, dry_run: bool = False) -> int:
     finally:
         if conn is not None:
             close_imap_connection(conn)
+
+
+def check_once(
+    config: Config,
+    *,
+    dry_run: bool = False,
+    max_attempts: int = IMAP_MAX_ATTEMPTS,
+    retry_delay_sec: float = IMAP_RETRY_DELAY_SEC,
+) -> int:
+    """Выполнить цикл проверки с повтором при временном таймауте/обрыве IMAP."""
+    attempts = max(1, max_attempts)
+    for attempt in range(1, attempts + 1):
+        try:
+            return _check_once_attempt(config, dry_run=dry_run)
+        except (ssl.SSLError, FileNotFoundError):
+            raise
+        except (TimeoutError, socket.timeout, ConnectionError, imaplib.IMAP4.abort) as exc:
+            if attempt >= attempts:
+                raise
+            logger.warning(
+                "Временная ошибка IMAP/сети (%s), повтор %d/%d через %.0f с.",
+                exc,
+                attempt,
+                attempts,
+                retry_delay_sec,
+            )
+            time.sleep(retry_delay_sec)
+    return 0
 
 
 def run_check_connection(config: Config) -> int:

@@ -9,6 +9,7 @@ import email.utils
 import io
 import json
 import os
+import socket
 import ssl
 import tempfile
 import unittest
@@ -257,6 +258,31 @@ class CheckOnceFlowTests(unittest.TestCase):
             self.assertFalse(state_path.exists())
             self.assertIn("Тестовая тема", buf.getvalue())
             self.assertEqual(imap.fetch_queries, [("7", bot.HEADER_FETCH_QUERY)])
+
+    def test_retries_on_transient_socket_timeout_and_does_not_retry_ssl(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            state_path = Path(tmpdir) / "state.json"
+            cfg = self._make_config(state_path, init_skip_existing=False)
+            imap = FakeIMAP([], {}, uidvalidity=55)
+
+            with mock.patch.object(
+                bot,
+                "open_imap_connection",
+                side_effect=[socket.timeout("The read operation timed out"), (imap, 55)],
+            ) as mock_open:
+                with mock.patch.object(bot.time, "sleep") as mock_sleep:
+                    count = bot.check_once(cfg, max_attempts=2, retry_delay_sec=1)
+
+            self.assertEqual(count, 0)
+            self.assertEqual(mock_open.call_count, 2)
+            mock_sleep.assert_called_once_with(1)
+
+            # Ошибка TLS не должна повторяться
+            ssl_err = ssl.SSLCertVerificationError(1, "cert verify failed")
+            with mock.patch.object(bot, "open_imap_connection", side_effect=ssl_err) as mock_ssl:
+                with self.assertRaises(ssl.SSLError):
+                    bot.check_once(cfg, max_attempts=2, retry_delay_sec=1)
+            self.assertEqual(mock_ssl.call_count, 1)
 
 
 class TLSErrorAndConfigTests(unittest.TestCase):
